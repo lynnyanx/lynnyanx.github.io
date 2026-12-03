@@ -853,92 +853,376 @@ const projectDetail = {
 
   // 截图画廊相关状态 - 需求 4.1, 4.2, 4.3, 4.4
   galleryImages: [],
+  _galleryCleanup: null,
 
   /**
-   * 初始化截图画廊
-   * 需求 4.1: 以网格形式展示所有截图缩略图
+   * 初始化截图画廊（横向卡片滑动条）
    * @param {string[]} screenshots - 截图文件路径数组
    */
   initGallery(screenshots) {
     const gallerySection = document.getElementById('gallery-section');
     const galleryGrid = document.getElementById('gallery-grid');
-    
+
     // 如果没有截图，隐藏画廊区域 - 需求 4.1 条件渲染
     if (!screenshots || screenshots.length === 0) {
       if (gallerySection) gallerySection.style.display = 'none';
       return;
     }
-    
+
     // 显示画廊区域
     if (gallerySection) gallerySection.style.display = 'block';
-    
+
     const assetsPath = this.currentAssets?.assetsPath || '';
-    
+
     // 构建完整的图片路径
     this.galleryImages = screenshots.map(s => `${assetsPath}/${s}`);
-    
-    // 渲染截图网格
+
+    // 渲染横向滑动截图卡片与交互控件
     if (galleryGrid) {
       this.renderGalleryGrid(galleryGrid);
+      this.bindGallerySlider(galleryGrid);
     }
   },
 
   /**
-   * 渲染截图网格
-   * 需求 4.1: 以网格形式展示缩略图
+   * 渲染横向滑动截图轨道与分页指示器
+   * 需求 4.1: 展示缩略图卡片
    * 需求 11.3: 截图使用懒加载提升性能
-   * @param {HTMLElement} container - 网格容器
+   * @param {HTMLElement} container - 轨道容器
    */
   renderGalleryGrid(container) {
     if (!container || !this.galleryImages || this.galleryImages.length === 0) return;
-    
+
     container.innerHTML = '';
-    
+    const locale = typeof i18n !== 'undefined' ? i18n.currentLocale : 'zh';
+    const enlargeText = typeof i18n !== 'undefined'
+      ? i18n.t('projectDetail.clickToEnlarge')
+      : (locale === 'zh' ? '点击图片放大查看' : 'Click image to enlarge');
+    const total = this.galleryImages.length;
+
     this.galleryImages.forEach((imagePath, index) => {
       const item = document.createElement('div');
       item.className = 'gallery-item';
       item.setAttribute('data-index', index);
-      
+
       const img = document.createElement('img');
       // 需求 11.3: 使用懒加载优化性能
       img.setAttribute('data-src', imagePath);
-      img.src = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="200" height="150" viewBox="0 0 200 150"><rect fill="#f1f5f9" width="200" height="150"/></svg>');
+      img.src = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="320" height="200" viewBox="0 0 320 200"><rect fill="#f1f5f9" width="320" height="200"/></svg>');
       img.alt = `Screenshot ${index + 1}`;
       img.className = 'lazy-image';
-      
+      img.draggable = false;
+
       // 图片加载错误处理
       img.onerror = () => {
         item.classList.add('gallery-item-error');
-        img.src = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="200" height="150" viewBox="0 0 200 150"><rect fill="#f1f5f9" width="200" height="150"/><text fill="#94a3b8" font-family="sans-serif" font-size="14" x="50%" y="50%" text-anchor="middle" dy=".3em">图片加载失败</text></svg>');
+        img.src = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="320" height="200" viewBox="0 0 320 200"><rect fill="#f1f5f9" width="320" height="200"/><text fill="#94a3b8" font-family="sans-serif" font-size="14" x="50%" y="50%" text-anchor="middle" dy=".3em">图片加载失败</text></svg>');
       };
-      
+
+      // 序号角标与悬停放大提示
+      const badge = document.createElement('span');
+      badge.className = 'gallery-item-badge';
+      badge.textContent = `${String(index + 1).padStart(2, '0')} / ${String(total).padStart(2, '0')}`;
+
+      const overlay = document.createElement('div');
+      overlay.className = 'gallery-item-overlay';
+      const hint = document.createElement('span');
+      hint.className = 'gallery-zoom-hint';
+      hint.setAttribute('data-i18n', 'projectDetail.clickToEnlarge');
+      hint.textContent = enlargeText;
+      overlay.appendChild(hint);
+
       // 点击打开灯箱 - 需求 4.2
       item.addEventListener('click', () => {
         lightbox.open(this.galleryImages, index);
       });
-      
+
       item.appendChild(img);
+      item.appendChild(badge);
+      item.appendChild(overlay);
       container.appendChild(item);
     });
-    
-    // 初始化懒加载
-    this.initLazyLoading();
+
+    // 渲染底部分页圆点
+    const dotsContainer = document.getElementById('gallery-dots');
+    if (dotsContainer) {
+      dotsContainer.innerHTML = '';
+      if (total > 1) {
+        dotsContainer.style.display = 'flex';
+        this.galleryImages.forEach((_, index) => {
+          const dot = document.createElement('button');
+          dot.type = 'button';
+          dot.className = `gallery-dot${index === 0 ? ' active' : ''}`;
+          dot.setAttribute('aria-label', `Screenshot ${index + 1}`);
+          dot.setAttribute('data-index', index);
+          dotsContainer.appendChild(dot);
+        });
+      } else {
+        dotsContainer.style.display = 'none';
+      }
+    }
+
+    // 初始化懒加载（支持横向预加载）
+    this.initLazyLoading(container);
+  },
+
+  /**
+   * 绑定横向滑动交互：左右箭头、底部圆点、鼠标拖拽、键盘方向键与边界状态同步
+   * @param {HTMLElement} track - 滑动轨道容器 (#gallery-grid)
+   */
+  bindGallerySlider(track) {
+    if (!track) return;
+
+    if (typeof this._galleryCleanup === 'function') {
+      this._galleryCleanup();
+      this._galleryCleanup = null;
+    }
+
+    const slider = document.getElementById('gallery-slider');
+    const prevBtn = document.getElementById('gallery-prev');
+    const nextBtn = document.getElementById('gallery-next');
+    const dotsContainer = document.getElementById('gallery-dots');
+    const counterEl = document.getElementById('gallery-counter');
+    const items = Array.from(track.querySelectorAll('.gallery-item'));
+    const total = items.length;
+
+    track.scrollLeft = 0;
+    track.tabIndex = total > 1 ? 0 : -1;
+
+    const getMetrics = () => {
+      const maxScroll = Math.max(0, track.scrollWidth - track.clientWidth);
+      const firstWidth = items[0] ? items[0].offsetWidth : 320;
+      const secondLeft = items[1] ? items[1].offsetLeft - items[0].offsetLeft : firstWidth + 16;
+      const stride = Math.max(1, secondLeft);
+      return { maxScroll, firstWidth, stride };
+    };
+
+    const scrollToSmooth = left => {
+      const reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      track.scrollTo({
+        left,
+        behavior: reduceMotion ? 'auto' : 'smooth'
+      });
+    };
+
+    const scrollByStep = direction => {
+      const { maxScroll, stride } = getMetrics();
+      if (maxScroll <= 2) return;
+      const step = Math.max(stride, Math.floor(track.clientWidth * 0.72));
+      const rawTarget = track.scrollLeft + direction * step;
+      // 对齐到最近的卡片起点，接近首尾时直接贴边
+      let snapped = Math.round(rawTarget / stride) * stride;
+      if (snapped < stride * 0.45) snapped = 0;
+      if (snapped > maxScroll - stride * 0.45) snapped = maxScroll;
+      scrollToSmooth(Math.max(0, Math.min(maxScroll, snapped)));
+    };
+
+    const scrollToCard = index => {
+      if (index < 0 || index >= total) return;
+      const { maxScroll } = getMetrics();
+      if (maxScroll <= 2) return;
+      let targetLeft = 0;
+      if (index === 0) {
+        targetLeft = 0;
+      } else if (index === total - 1) {
+        targetLeft = maxScroll;
+      } else {
+        const item = items[index];
+        const baseOffset = items[0] ? items[0].offsetLeft : 0;
+        const itemLeft = item.offsetLeft - baseOffset;
+        targetLeft = itemLeft - (track.clientWidth - item.offsetWidth) / 2;
+      }
+      scrollToSmooth(Math.max(0, Math.min(maxScroll, targetLeft)));
+    };
+
+    let rafId = 0;
+    const updateState = () => {
+      rafId = 0;
+      const { maxScroll, firstWidth } = getMetrics();
+      const hasOverflow = maxScroll > 4;
+      const canPrev = hasOverflow && track.scrollLeft > 4;
+      const canNext = hasOverflow && track.scrollLeft < maxScroll - 4;
+
+      if (slider) {
+        slider.classList.toggle('has-overflow', hasOverflow);
+        slider.classList.toggle('can-scroll-left', canPrev);
+        slider.classList.toggle('can-scroll-right', canNext);
+      }
+      if (prevBtn) prevBtn.disabled = !canPrev;
+      if (nextBtn) nextBtn.disabled = !canNext;
+
+      // 计算当前焦点卡片索引（首尾精准对应第 1 张和最后 1 张）
+      let activeIndex = 0;
+      if (total > 1 && maxScroll > 4) {
+        const ratio = Math.max(0, Math.min(1, track.scrollLeft / maxScroll));
+        const baseOffset = items[0] ? items[0].offsetLeft : 0;
+        const refX = track.scrollLeft + ratio * Math.max(0, track.clientWidth - firstWidth);
+        let bestDist = Infinity;
+        items.forEach((item, i) => {
+          const dist = Math.abs((item.offsetLeft - baseOffset) - refX);
+          if (dist < bestDist) {
+            bestDist = dist;
+            activeIndex = i;
+          }
+        });
+      }
+
+      if (counterEl) {
+        if (total > 1) {
+          counterEl.textContent = `${activeIndex + 1} / ${total}`;
+          counterEl.style.display = 'inline-flex';
+        } else {
+          counterEl.style.display = 'none';
+        }
+      }
+
+      if (dotsContainer) {
+        // 如果无需滚动，隐藏多余分页圆点
+        dotsContainer.style.display = hasOverflow && total > 1 ? 'flex' : 'none';
+        const dots = dotsContainer.querySelectorAll('.gallery-dot');
+        dots.forEach((dot, i) => {
+          const isActive = i === activeIndex;
+          dot.classList.toggle('active', isActive);
+          dot.setAttribute('aria-selected', isActive ? 'true' : 'false');
+        });
+      }
+    };
+
+    const scheduleUpdate = () => {
+      if (!rafId) {
+        rafId = requestAnimationFrame(updateState);
+      }
+    };
+
+    // 左右按钮与圆点点击
+    const onPrev = () => scrollByStep(-1);
+    const onNext = () => scrollByStep(1);
+    const onDotClick = e => {
+      const dot = e.target.closest('.gallery-dot');
+      if (!dot) return;
+      const idx = parseInt(dot.getAttribute('data-index'), 10);
+      if (!Number.isNaN(idx)) scrollToCard(idx);
+    };
+
+    // 鼠标按住左右拖拽滑动（区分点击与拖拽，防止松手误触灯箱）
+    let pointerDown = false;
+    let isDragging = false;
+    let suppressClick = false;
+    let activePointerId = null;
+    let startX = 0;
+    let startScrollLeft = 0;
+
+    const onPointerDown = e => {
+      if (e.pointerType !== 'mouse' || e.button !== 0) return;
+      pointerDown = true;
+      isDragging = false;
+      activePointerId = e.pointerId;
+      startX = e.clientX;
+      startScrollLeft = track.scrollLeft;
+    };
+
+    const onPointerMove = e => {
+      if (!pointerDown || e.pointerId !== activePointerId) return;
+      const dx = e.clientX - startX;
+      if (!isDragging && Math.abs(dx) > 6) {
+        isDragging = true;
+        suppressClick = true;
+        track.classList.add('is-dragging');
+        if (track.setPointerCapture) {
+          try { track.setPointerCapture(e.pointerId); } catch (_) {}
+        }
+      }
+      if (isDragging) {
+        e.preventDefault();
+        track.scrollLeft = startScrollLeft - dx;
+      }
+    };
+
+    const endPointerDrag = e => {
+      if (!pointerDown) return;
+      pointerDown = false;
+      if (isDragging) {
+        isDragging = false;
+        track.classList.remove('is-dragging');
+        if (e && track.releasePointerCapture) {
+          try { track.releasePointerCapture(e.pointerId); } catch (_) {}
+        }
+        setTimeout(() => { suppressClick = false; }, 60);
+      }
+      activePointerId = null;
+    };
+
+    const onClickCapture = e => {
+      if (suppressClick) {
+        e.preventDefault();
+        e.stopPropagation();
+        suppressClick = false;
+      }
+    };
+
+    const onKeyDown = e => {
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        scrollByStep(-1);
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        scrollByStep(1);
+      }
+    };
+
+    if (prevBtn) prevBtn.addEventListener('click', onPrev);
+    if (nextBtn) nextBtn.addEventListener('click', onNext);
+    if (dotsContainer) dotsContainer.addEventListener('click', onDotClick);
+    track.addEventListener('scroll', scheduleUpdate, { passive: true });
+    track.addEventListener('pointerdown', onPointerDown);
+    track.addEventListener('pointermove', onPointerMove);
+    track.addEventListener('pointerup', endPointerDrag);
+    track.addEventListener('pointercancel', endPointerDrag);
+    track.addEventListener('click', onClickCapture, true);
+    track.addEventListener('keydown', onKeyDown);
+    window.addEventListener('resize', scheduleUpdate);
+
+    let resizeObserver = null;
+    if ('ResizeObserver' in window) {
+      resizeObserver = new ResizeObserver(scheduleUpdate);
+      resizeObserver.observe(track);
+    }
+
+    updateState();
+
+    this._galleryCleanup = () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      if (prevBtn) prevBtn.removeEventListener('click', onPrev);
+      if (nextBtn) nextBtn.removeEventListener('click', onNext);
+      if (dotsContainer) dotsContainer.removeEventListener('click', onDotClick);
+      track.removeEventListener('scroll', scheduleUpdate);
+      track.removeEventListener('pointerdown', onPointerDown);
+      track.removeEventListener('pointermove', onPointerMove);
+      track.removeEventListener('pointerup', endPointerDrag);
+      track.removeEventListener('pointercancel', endPointerDrag);
+      track.removeEventListener('click', onClickCapture, true);
+      track.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('resize', scheduleUpdate);
+      if (resizeObserver) resizeObserver.disconnect();
+    };
   },
 
   /**
    * 初始化图片懒加载
-   * 需求 11.3: 使用 Intersection Observer 实现懒加载
+   * 需求 11.3: 使用 Intersection Observer 实现懒加载（兼容横向滚动预加载）
+   * @param {HTMLElement} [scrollRoot] - 横向滚动容器
    */
-  initLazyLoading() {
-    const lazyImages = document.querySelectorAll('.lazy-image[data-src]');
-    
+  initLazyLoading(scrollRoot) {
+    const scope = scrollRoot || document;
+    const lazyImages = scope.querySelectorAll('.lazy-image[data-src]');
+
     if ('IntersectionObserver' in window) {
       const imageObserver = new IntersectionObserver((entries, observer) => {
         entries.forEach(entry => {
           if (entry.isIntersecting) {
             const img = entry.target;
             const src = img.getAttribute('data-src');
-            
+
             if (src) {
               // 创建临时图片预加载
               const tempImg = new Image();
@@ -953,15 +1237,16 @@ const projectDetail = {
               };
               tempImg.src = src;
             }
-            
+
             observer.unobserve(img);
           }
         });
       }, {
-        rootMargin: '50px 0px',
+        root: scrollRoot || null,
+        rootMargin: scrollRoot ? '100px 600px' : '50px 0px',
         threshold: 0.01
       });
-      
+
       lazyImages.forEach(img => {
         imageObserver.observe(img);
       });
@@ -1245,10 +1530,34 @@ const lightbox = {
       nextBtn.onclick = () => this.next();
     }
     
-    // 点击背景关闭 - 需求 4.4
+    // 点击背景关闭 + 左右滑动切换大图 - 需求 4.3, 4.4
     const lightboxEl = document.getElementById('lightbox');
     if (lightboxEl) {
+      let swipeStartX = null;
+      let swipeMoved = false;
+
+      lightboxEl.onpointerdown = (e) => {
+        if (e.target.closest('button')) return;
+        swipeStartX = e.clientX;
+        swipeMoved = false;
+      };
+
+      lightboxEl.onpointerup = (e) => {
+        if (swipeStartX === null) return;
+        const dx = e.clientX - swipeStartX;
+        swipeStartX = null;
+        if (Math.abs(dx) > 45) {
+          swipeMoved = true;
+          if (dx < 0) this.next();
+          else this.prev();
+        }
+      };
+
       lightboxEl.onclick = (e) => {
+        if (swipeMoved) {
+          swipeMoved = false;
+          return;
+        }
         if (e.target === lightboxEl) {
           this.close();
         }

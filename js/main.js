@@ -1676,6 +1676,26 @@ function openMediaModal(project) {
   }
   
   contentEl.innerHTML = contentHTML;
+
+  // 为模态框内的截图轮播绑定触摸/鼠标左右滑动手势
+  const carouselContainer = contentEl.querySelector('.carousel-container');
+  if (carouselContainer && currentCarouselSlides.length > 1) {
+    let startX = null;
+    carouselContainer.addEventListener('pointerdown', (e) => {
+      if (e.target.closest('button')) return;
+      startX = e.clientX;
+    });
+    carouselContainer.addEventListener('pointerup', (e) => {
+      if (startX === null) return;
+      const dx = e.clientX - startX;
+      startX = null;
+      if (Math.abs(dx) > 40) {
+        if (dx < 0) nextSlide();
+        else prevSlide();
+      }
+    });
+  }
+
   modal.classList.add('active');
   document.body.style.overflow = 'hidden';
 }
